@@ -1,0 +1,774 @@
+<!DOCTYPE html>
+<html lang='ru'>
+<head>
+<meta charset='utf-8'>
+<title>RuningMaps — Челябинск</title>
+<link rel='stylesheet' href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'>
+<style>
+html,body{margin:0;height:100vh;font-family:sans-serif;overflow:hidden}
+#map{position:absolute;top:0;bottom:0;left:0;right:400px}
+#panel{position:absolute;top:0;bottom:0;right:0;width:400px;padding:12px;box-sizing:border-box;background:#f8fafc;overflow-y:auto;border-left:1px solid #ccc}
+h2{margin:0 0 8px;font-size:17px}
+label{display:block;margin:8px 0 3px;font-size:13px;color:#555}
+input,select{width:360px;padding:6px;box-sizing:border-box;font-size:14px}
+input[type=range]{padding:0}
+button{margin-top:12px;width:360px;padding:10px;font-size:15px;background:#1d4ed8;color:#fff;border:none;border-radius:4px;cursor:pointer}
+button:hover{background:#2563eb}
+#result{margin-top:10px;font-size:13px;line-height:1.5;color:#333}
+.stat{background:#fff;padding:6px;margin:4px 0;border-radius:4px;border:1px solid #ddd}
+.stat b{color:#1d4ed8}
+.hint{font-size:11px;color:#888;margin-top:4px}
+#zoneInfo{font-size:12px;color:#0f766e;font-weight:bold;margin-top:6px;min-height:16px}
+#weatherBox{background:#fff;padding:10px;margin:10px 0;border-radius:4px;border:1px solid #ddd;font-size:13px;display:none}
+#weatherBox h3{margin:0 0 8px;font-size:14px}
+.weather-hour{display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid #eee;gap:5px}
+.weather-hour:last-child{border-bottom:none}
+#elevBlock{display:none;margin-top:12px;background:#fff;padding:10px;border-radius:4px;border:1px solid #ddd}
+#elevBlock h3{margin:0 0 6px;font-size:14px}
+.elev-stats{display:flex;justify-content:space-between;font-size:12px;color:#555;margin-bottom:5px}
+.elev-stats b{color:#1d4ed8}
+#elevationChart{width:100%;height:150px;display:block}
+#elevSlider{width:100%;margin-top:6px}
+#elevInfo{font-size:12px;color:#333;text-align:center;margin-top:4px}
+#precipCanvas{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:500}
+#srcBadge{display:inline-block;background:#e0f2fe;color:#0369a1;padding:2px 6px;border-radius:3px;font-size:11px}
+#trailToggle{position:absolute;top:10px;right:410px;z-index:1000;background:#fff;padding:6px 10px;border-radius:4px;box-shadow:0 1px 5px rgba(0,0,0,.4);font-size:12px;display:flex;align-items:center;gap:6px}
+</style>
+</head>
+<body>
+<div id='map'></div>
+<div id='trailToggle'>
+  <label style='display:inline;margin:0;font-size:12px;color:#333'><input type='checkbox' id='showTrails' checked> Тропы поверх спутника</label>
+</div>
+<canvas id='precipCanvas'></canvas>
+<div id='panel'>
+<h2>🏃 RuningMaps — Челябинск</h2>
+
+<div class='hint'>Кликните на карте, перетащите маркер — старт.</div>
+<div id='zoneInfo'>→ Кликните на карте, чтобы выбрать старт</div>
+
+<label>Приоритет лесам: <span id='forestPctLabel' style='color:#166534;font-weight:bold'>70</span>%</label>
+<input id='forestPct' type='range' min='0' max='100' step='10' value='70' oninput="document.getElementById('forestPctLabel').textContent=this.value">
+
+<label>Дистанция (км)</label>
+<input id='dist' type='number' value='7' min='1' max='40' step='0.5'>
+
+<label>Темп (мин : сек на км)</label>
+<div style='display:flex;gap:5px;align-items:center'>
+  <input id='paceMin' type='number' value='5' min='2' max='20' step='1' style='width:70px'>
+  <span style='font-size:18px'>:</span>
+  <input id='paceSec' type='number' value='30' min='0' max='59' step='1' style='width:70px'>
+  <span style='font-size:12px;color:#666'>мин : сек /км</span>
+</div>
+
+<label>Тип маршрута</label>
+<select id='rtype'>
+<option value='loop'>Круговой</option>
+<option value='linear'>Линейный (туда-обратно)</option>
+</select>
+<button id='go'>Построить маршрут</button>
+<div id='result'></div>
+
+<div id='elevBlock'>
+  <h3>📈 Профиль высот</h3>
+  <div class='elev-stats'>
+    <span>Мин: <b id='elevMin'>—</b> м</span>
+    <span>Макс: <b id='elevMax'>—</b> м</span>
+    <span>Перепад: <b id='elevRange'>—</b> м</span>
+  </div>
+  <svg id='elevationChart' xmlns='http://www.w3.org/2000/svg'></svg>
+  <input type='range' id='elevSlider' min='0' max='100' value='0'>
+  <div id='elevInfo'>—</div>
+</div>
+
+<button id='getWeather' style='margin-top:15px;background:#0f766e'>🌤️ Погода на 4 часа</button>
+<div id='weatherBox'></div>
+</div>
+<script src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'></script>
+<script>
+var map=L.map('map').setView([55.170,61.390],12);
+
+var satLayer=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,attribution:'Tiles (c) Esri'}).addTo(map);
+var trailsOverlay=L.tileLayer('https://{s}.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png',{
+  maxZoom:19,opacity:0.55,attribution:'Trails: © OpenStreetMap, CyclOSM'
+}).addTo(map);
+document.getElementById('showTrails').addEventListener('change',function(){
+  if(this.checked)trailsOverlay.addTo(map);
+  else map.removeLayer(trailsOverlay);
+});
+
+// === ЛЕСА (для покрытия — крупные массивы) ===
+var FORESTS=[
+  {name:'Челябинский городской бор',lat:55.168,lon:61.345,radius:3500},
+  {name:'Каштакский бор',lat:55.235,lon:61.330,radius:2200},
+  {name:'Шершнёвский бор',lat:55.145,lon:61.240,radius:2200},
+  {name:'Никольская роща',lat:55.185,lon:61.445,radius:800},
+  {name:'Парк Гагарина',lat:55.165,lon:61.375,radius:900}
+];
+
+// === ИМЕНОВАННЫЕ ТРОПЫ (для подсказки рядом со стартом) ===
+var TRAILS=[
+  {name:'Тропа здоровья',lat:55.165,lon:61.355,radius:400},
+  {name:'Тропа исследователей',lat:55.170,lon:61.360,radius:400},
+  {name:'Гора Монахи',lat:55.185,lon:61.365,radius:350},
+  {name:'Каштак TRAIL',lat:55.235,lon:61.330,radius:800},
+  {name:'Тополиная аллея',lat:55.163671,lon:61.284483,radius:300},
+  {name:'Парк Гагарина',lat:55.165,lon:61.375,radius:500},
+  {name:'Никольская роща',lat:55.185,lon:61.445,radius:500},
+  {name:'Набережная Миасса',lat:55.157,lon:61.392,radius:600}
+];
+
+function haversine(a,b){
+  var R=6371000,dlat=(b[0]-a[0])*Math.PI/180,dlon=(b[1]-a[1])*Math.PI/180;
+  var x=Math.sin(dlat/2)**2+Math.cos(a[0]*Math.PI/180)*Math.cos(b[0]*Math.PI/180)*Math.sin(dlon/2)**2;
+  return R*2*Math.atan2(Math.sqrt(x),Math.sqrt(1-x));
+}
+function inForest(pt){
+  for(var f of FORESTS)if(haversine(pt,[f.lat,f.lon])<f.radius)return true;
+  return false;
+}
+function forestCoverage(coords){
+  if(coords.length<2)return 0;
+  var inside=0,total=0;
+  for(var i=1;i<coords.length;i++){
+    var p1=[coords[i-1][1],coords[i-1][0]];
+    var p2=[coords[i][1],coords[i][0]];
+    var segLen=haversine(p1,p2);
+    var mid=[(p1[0]+p2[0])/2,(p1[1]+p2[1])/2];
+    total+=segLen;
+    if(inForest(mid))inside+=segLen;
+  }
+  return total>0?inside/total:0;
+}
+function nearestForest(pt){
+  var best=null,bd=Infinity;
+  for(var f of FORESTS){
+    var d=haversine(pt,[f.lat,f.lon]);
+    if(d<bd){bd=d;best=f;}
+  }
+  return best;
+}
+function nearestTrailName(pt){
+  var best=null,bd=Infinity;
+  for(var t of TRAILS){
+    var d=haversine(pt,[t.lat,t.lon]);
+    if(d<bd){bd=d;best=t;}
+  }
+  return best;
+}
+
+var start=[55.170,61.390];
+var startMarker=L.marker(start,{draggable:true}).addTo(map).bindPopup('Старт').openPopup();
+var routeLayer=null,elevMarker=null;
+
+function refreshZoneInfo(){
+  var f=nearestForest(start);
+  var t=nearestTrailName(start);
+  var el=document.getElementById('zoneInfo');
+  if(f){
+    var distF=Math.round(haversine(start,[f.lat,f.lon])/100)/10;
+    var extra=t?(' · рядом: <b>'+t.name+'</b>'):'';
+    el.innerHTML='→ Ближайший лес: <b>'+f.name+'</b> ('+distF+' км)'+extra;
+    el.style.color='#166534';
+  }
+}
+refreshZoneInfo();
+
+startMarker.on('dragend',function(e){var ll=e.target.getLatLng();start=[ll.lat,ll.lng];refreshZoneInfo();});
+map.on('click',function(e){start=[e.latlng.lat,e.latlng.lng];startMarker.setLatLng(e.latlng);refreshZoneInfo();});
+
+function offsetKm(lat,lon,km,deg){
+  var br=deg*Math.PI/180;
+  return [lat+(km*Math.cos(br))/111,lon+(km*Math.sin(br))/(111*Math.cos(lat*Math.PI/180))];
+}
+function drawRoute(geojson){
+  if(routeLayer)map.removeLayer(routeLayer);
+  routeLayer=L.geoJSON(geojson,{style:{color:'#1d4ed8',weight:5,opacity:0.85}}).addTo(map);
+  map.fitBounds(routeLayer.getBounds(),{padding:[30,30]});
+}
+
+// === CIRCUIT BREAKER ===
+var _brk={osrm:0,valhalla:0};
+var BRK_MS=120000;
+
+function timeoutFetch(url,ms,opts){
+  var ctrl=new AbortController();
+  var t=setTimeout(function(){ctrl.abort();},ms);
+  return fetch(url,Object.assign({signal:ctrl.signal},opts||{})).finally(function(){clearTimeout(t);});
+}
+function decodePolyline(str){
+  var index=0,lat=0,lng=0,coords=[],factor=1e6;
+  while(index<str.length){
+    var shift=0,result=0,b;
+    do{b=str.charCodeAt(index++)-63;result|=(b&0x1f)<<shift;shift+=5;}while(b>=0x20);
+    lat+=(result&1)?~(result>>1):(result>>1);
+    shift=0;result=0;
+    do{b=str.charCodeAt(index++)-63;result|=(b&0x1f)<<shift;shift+=5;}while(b>=0x20);
+    lng+=(result&1)?~(result>>1):(result>>1);
+    coords.push([lng/factor,lat/factor]);
+  }
+  return coords;
+}
+function segmentsIntersect(a,b,c,d){
+  var ax=a[0],ay=a[1],bx=b[0],by=b[1],cx=c[0],cy=c[1],dx=d[0],dy=d[1];
+  if(Math.max(ax,bx)<Math.min(cx,dx)-1e-9||Math.max(cx,dx)<Math.min(ax,bx)-1e-9)return false;
+  if(Math.max(ay,by)<Math.min(cy,dy)-1e-9||Math.max(cy,dy)<Math.min(ay,by)-1e-9)return false;
+  var denom=(bx-ax)*(dy-cy)-(by-ay)*(dx-cx);
+  if(Math.abs(denom)<1e-12)return false;
+  var t=((cx-ax)*(dy-cy)-(cy-ay)*(dx-cx))/denom;
+  var u=((cx-ax)*(by-ay)-(cy-ay)*(bx-ax))/denom;
+  return t>1e-4&&t<1-1e-4&&u>1e-4&&u<1-1e-4;
+}
+function hasSelfIntersection(coords){
+  var s=coords;
+  if(s.length>600){
+    var step=Math.ceil(s.length/600),tmp=[];
+    for(var i=0;i<s.length;i+=step)tmp.push(s[i]);
+    s=tmp;
+  }
+  for(var i=0;i<s.length-1;i++)for(var j=i+2;j<s.length-1;j++)
+    if(segmentsIntersect(s[i],s[i+1],s[j],s[j+1]))return true;
+  return false;
+}
+function countUTurns(coords){
+  var c=0,minSeg=8;
+  for(var i=1;i<coords.length-1;i++){
+    var p0=coords[i-1],p1=coords[i],p2=coords[i+1];
+    var cosLat=Math.cos(p1[1]*Math.PI/180);
+    var d1=Math.hypot((p1[0]-p0[0])*cosLat*111320,(p1[1]-p0[1])*111320);
+    var d2=Math.hypot((p2[0]-p1[0])*cosLat*111320,(p2[1]-p1[1])*111320);
+    if(d1<minSeg||d2<minSeg)continue;
+    var b1=Math.atan2(p1[0]-p0[0],p1[1]-p0[1]);
+    var b2=Math.atan2(p2[0]-p1[0],p2[1]-p1[1]);
+    var diff=Math.abs(b1-b2);if(diff>Math.PI)diff=2*Math.PI-diff;
+    if(diff>160*Math.PI/180)c++;
+  }
+  return c;
+}
+
+async function osrmSeg(from,to){
+  var url='https://routing.openstreetmap.de/routed-foot/route/v1/foot/'
+    +from[1]+','+from[0]+';'+to[1]+','+to[0]+'?geometries=geojson&overview=full&continue_straight=true';
+  var r=await timeoutFetch(url,6000);
+  if(!r.ok)throw new Error('OSRM '+r.status);
+  var d=await r.json();
+  if(d.code!=='Ok')throw new Error('OSRM '+(d.code||''));
+  return {coordinates:d.routes[0].geometry.coordinates,distance:d.routes[0].distance};
+}
+async function valhallaSeg(from,to){
+  var r=await timeoutFetch('https://valhalla1.openstreetmap.de/route',6000,{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({
+      locations:[{lat:from[0],lon:from[1]},{lat:to[0],lon:to[1]}],
+      costing:'pedestrian',
+      directions_options:{units:'kilometers'}
+    })
+  });
+  if(!r.ok)throw new Error('Valhalla '+r.status);
+  var d=await r.json();
+  if(!d.trip)throw new Error('Valhalla no trip');
+  var coords=[];
+  for(var leg of d.trip.legs){
+    var lc=decodePolyline(leg.shape);
+    if(coords.length>0)lc.shift();
+    coords=coords.concat(lc);
+  }
+  return {coordinates:coords,distance:d.trip.summary.length*1000};
+}
+
+var OVERPASS=[
+  'https://overpass.openstreetmap.ru/api/interpreter',
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter'
+];
+var _osmCache=[];
+
+async function overpassFetch(s,w,n,e){
+  for(var c of _osmCache)if(s>=c.s&&n<=c.n&&w>=c.w&&e<=c.e)return c.data;
+  var query='[out:json][timeout:60];'
+    +'way["highway"~"footway|path|pedestrian|track|residential|living_street|service|unclassified|tertiary|steps|cycleway"]'
+    +'('+s+','+w+','+n+','+e+');out body;>;out skel qt;';
+  var lastErr=null;
+  for(var u of OVERPASS){
+    try{
+      var r=await timeoutFetch(u,30000,{
+        method:'POST',
+        headers:{'Content-Type':'application/x-www-form-urlencoded'},
+        body:'data='+encodeURIComponent(query)
+      });
+      if(!r.ok){lastErr=new Error('Overpass '+r.status);continue;}
+      var d=await r.json();
+      _osmCache.push({s:s,n:n,w:w,e:e,data:d});
+      if(_osmCache.length>3)_osmCache.shift();
+      return d;
+    }catch(e){lastErr=e;}
+  }
+  throw lastErr||new Error('Overpass недоступен');
+}
+function buildGraph(data){
+  var nodes={},adj=new Map();
+  for(var el of data.elements)if(el.type==='node')nodes[el.id]=[el.lat,el.lon];
+  for(var el of data.elements){
+    if(el.type==='way'&&el.nodes){
+      for(var i=0;i<el.nodes.length-1;i++){
+        var a=el.nodes[i],b=el.nodes[i+1];
+        if(nodes[a]&&nodes[b]){
+          var d=haversine(nodes[a],nodes[b]);
+          if(!adj.has(a))adj.set(a,new Map());
+          if(!adj.has(b))adj.set(b,new Map());
+          if(!adj.get(a).has(b)||adj.get(a).get(b)>d)adj.get(a).set(b,d);
+          if(!adj.get(b).has(a)||adj.get(b).get(a)>d)adj.get(b).set(a,d);
+        }
+      }
+    }
+  }
+  return {nodes:nodes,adj:adj};
+}
+function nearestNode(nodes,lat,lon){
+  var best=null,bd=Infinity;
+  for(var id in nodes){
+    var n=nodes[id],d=(n[0]-lat)**2+(n[1]-lon)**2;
+    if(d<bd){bd=d;best=id;}
+  }
+  return best;
+}
+function Heap(){this.d=[];}
+Heap.prototype.push=function(it){
+  this.d.push(it);var i=this.d.length-1;
+  while(i>0){var p=(i-1)>>1;if(this.d[p].f<=this.d[i].f)break;
+    var t=this.d[p];this.d[p]=this.d[i];this.d[i]=t;i=p;}
+};
+Heap.prototype.pop=function(){
+  if(!this.d.length)return null;
+  var top=this.d[0],last=this.d.pop();
+  if(this.d.length){
+    this.d[0]=last;var i=0,n=this.d.length;
+    while(true){
+      var l=2*i+1,r=2*i+2,s=i;
+      if(l<n&&this.d[l].f<this.d[s].f)s=l;
+      if(r<n&&this.d[r].f<this.d[s].f)s=r;
+      if(s===i)break;
+      var t=this.d[i];this.d[i]=this.d[s];this.d[s]=t;i=s;
+    }
+  }
+  return top;
+};
+function astar(g,from,to){
+  var target=g.nodes[to];
+  var open=new Heap(),gs=new Map(),came=new Map(),iter=0;
+  gs.set(from,0);
+  open.push({id:from,g:0,f:haversine(g.nodes[from],target)});
+  while(open.d.length&&iter<50000){
+    iter++;
+    var cur=open.pop();
+    if(gs.get(cur.id)!==cur.g)continue;
+    if(cur.id===to){
+      var path=[cur.id],p=came.get(cur.id);
+      while(p!==undefined){path.unshift(p);p=came.get(p);}
+      return path;
+    }
+    var nb=g.adj.get(cur.id);
+    if(!nb)continue;
+    nb.forEach(function(d,nid){
+      var ng=cur.g+d,prev=gs.get(nid);
+      if(prev===undefined||ng<prev){
+        gs.set(nid,ng);came.set(nid,cur.id);
+        open.push({id:nid,g:ng,f:ng+haversine(g.nodes[nid],target)});
+      }
+    });
+  }
+  return null;
+}
+
+async function buildBatch(wps){
+  var now=Date.now();
+  if(now>_brk.osrm){
+    try{
+      var coords=[],dist=0;
+      for(var i=0;i<wps.length-1;i++){
+        var s=await osrmSeg(wps[i],wps[i+1]);
+        var c=s.coordinates;
+        if(coords.length>0)c=c.slice(1);
+        coords=coords.concat(c);
+        dist+=s.distance;
+      }
+      return {coordinates:coords,distance:dist,sources:['OSRM']};
+    }catch(e){console.warn('OSRM:',e.message);_brk.osrm=now+BRK_MS;}
+  }
+  if(now>_brk.valhalla){
+    try{
+      var coords=[],dist=0;
+      for(var i=0;i<wps.length-1;i++){
+        var s=await valhallaSeg(wps[i],wps[i+1]);
+        var c=s.coordinates;
+        if(coords.length>0)c=c.slice(1);
+        coords=coords.concat(c);
+        dist+=s.distance;
+      }
+      return {coordinates:coords,distance:dist,sources:['Valhalla']};
+    }catch(e){console.warn('Valhalla:',e.message);_brk.valhalla=now+BRK_MS;}
+  }
+  var pad=0.008;
+  var s=Infinity,n=-Infinity,w=Infinity,e=-Infinity;
+  for(var wp of wps){
+    s=Math.min(s,wp[0]-pad);n=Math.max(n,wp[0]+pad);
+    w=Math.min(w,wp[1]-pad);e=Math.max(e,wp[1]+pad);
+  }
+  var data=await overpassFetch(s,w,n,e);
+  var graph=buildGraph(data);
+  var coords=[],dist=0;
+  for(var i=0;i<wps.length-1;i++){
+    var sid=nearestNode(graph.nodes,wps[i][0],wps[i][1]);
+    var eid=nearestNode(graph.nodes,wps[i+1][0],wps[i+1][1]);
+    if(!sid||!eid)throw new Error('Нет узлов OSM');
+    var path=astar(graph,sid,eid);
+    if(!path)throw new Error('Путь не найден');
+    var seg=path.map(id=>[graph.nodes[id][1],graph.nodes[id][0]]);
+    if(coords.length>0)seg=seg.slice(1);
+    coords=coords.concat(seg);
+    for(var j=1;j<seg.length;j++)dist+=haversine([seg[j-1][1],seg[j-1][0]],[seg[j][1],seg[j][0]]);
+  }
+  return {coordinates:coords,distance:dist,sources:['OSM (локально)']};
+}
+
+// === ЛИНЕЙНЫЙ ===
+async function buildLinear(totalKm,forestPct){
+  var candidates=[];
+  var sorted=FORESTS.map(function(f){return {f:f,d:haversine(start,[f.lat,f.lon])/1000};})
+    .sort(function(a,b){return a.d-b.d;});
+  
+  for(var item of sorted.slice(0,3)){
+    var f=item.f;
+    try{
+      var distToForest=item.d;
+      var wps=[start];
+      if(distToForest<2){
+        wps.push([f.lat,f.lon],[start[0],start[1]]);
+      } else {
+        var remaining=totalKm-2*distToForest;
+        wps.push([f.lat,f.lon]);
+        if(remaining>0.8){
+          var R2=remaining/(2*Math.PI)/1.4;
+          for(var i=0;i<4;i++)wps.push(offsetKm(f.lat,f.lon,R2,(360/4)*i));
+          wps.push([f.lat,f.lon]);
+        }
+        wps.push(start);
+      }
+      var res=await buildBatch(wps);
+      var cov=forestCoverage(res.coordinates);
+      var cand={
+        geometry:{type:'LineString',coordinates:res.coordinates},
+        distance:res.distance,uTurns:countUTurns(res.coordinates),
+        selfIntersects:false,forestCoverage:cov,
+        sources:res.sources,targetForest:f.name
+      };
+      candidates.push(cand);
+      if(cov>=forestPct)return cand;
+    }catch(e){console.warn('linear:',e.message);}
+  }
+  
+  if(!candidates.length){
+    var dir=Math.random()*360;
+    var mid=offsetKm(start[0],start[1],totalKm/2/1.35,dir);
+    var res=await buildBatch([start,mid,start]);
+    return {
+      geometry:{type:'LineString',coordinates:res.coordinates},
+      distance:res.distance,uTurns:countUTurns(res.coordinates),
+      selfIntersects:false,forestCoverage:forestCoverage(res.coordinates),
+      sources:res.sources,targetForest:'—'
+    };
+  }
+  
+  candidates.sort(function(a,b){
+    if(a.selfIntersects!==b.selfIntersects)return a.selfIntersects?1:-1;
+    var aM=a.forestCoverage>=forestPct?1:0,bM=b.forestCoverage>=forestPct?1:0;
+    if(aM!==bM)return bM-aM;
+    if(a.uTurns!==b.uTurns)return a.uTurns-b.uTurns;
+    return b.forestCoverage-a.forestCoverage;
+  });
+  return candidates[0];
+}
+
+// === КРУГОВОЙ ===
+async function buildLoop(totalKm,forestPct){
+  var candidates=[];
+  var sorted=FORESTS.map(function(f){return {f:f,d:haversine(start,[f.lat,f.lon])/1000};})
+    .sort(function(a,b){return a.d-b.d;});
+  
+  var centers=[
+    {c:[sorted[0].f.lat,sorted[0].f.lon],name:sorted[0].f.name,forest:sorted[0].f},
+    {c:[sorted[1].f.lat,sorted[1].f.lon],name:sorted[1].f.name,forest:sorted[1].f},
+    {c:start,name:'вокруг старта',forest:null}
+  ];
+  
+  for(var cc of centers){
+    for(var ang of [0,90,180]){
+      try{
+        var R=(totalKm/(2*Math.PI))/1.4;
+        var n=6;
+        var wps=[start];
+        for(var i=0;i<n;i++)wps.push(offsetKm(cc.c[0],cc.c[1],R,ang+(360/n)*i));
+        wps.push(start);
+        var res=await buildBatch(wps);
+        var cov=forestCoverage(res.coordinates);
+        var cand={
+          geometry:{type:'LineString',coordinates:res.coordinates},
+          distance:res.distance,uTurns:countUTurns(res.coordinates),
+          selfIntersects:hasSelfIntersection(res.coordinates),
+          forestCoverage:cov,
+          sources:res.sources,targetForest:cc.name
+        };
+        candidates.push(cand);
+        if(cov>=forestPct && cand.uTurns===0 && !cand.selfIntersects)return cand;
+      }catch(e){console.warn('loop:',cc.name,e.message);}
+    }
+    if(candidates.some(function(c){return c.forestCoverage>=forestPct && !c.selfIntersects;}))break;
+  }
+  
+  if(!candidates.length)throw new Error('Не удалось построить кольцо. Все источники недоступны.');
+  
+  candidates.sort(function(a,b){
+    if(a.selfIntersects!==b.selfIntersects)return a.selfIntersects?1:-1;
+    var aM=a.forestCoverage>=forestPct?1:0,bM=b.forestCoverage>=forestPct?1:0;
+    if(aM!==bM)return bM-aM;
+    if(a.uTurns!==b.uTurns)return a.uTurns-b.uTurns;
+    return b.forestCoverage-a.forestCoverage;
+  });
+  return candidates[0];
+}
+
+// === ВЫСОТЫ ===
+var elevData=null;
+async function fetchElevations(coords){
+  var step=Math.max(1,Math.floor(coords.length/50));
+  var sample=[];
+  for(var i=0;i<coords.length;i+=step)sample.push(coords[i][1]+','+coords[i][0]);
+  var last=coords[coords.length-1];
+  if(sample[sample.length-1]!==last[1]+','+last[0])sample.push(last[1]+','+last[0]);
+  if(sample.length>50)sample=sample.slice(0,50);
+  try{
+    var r=await timeoutFetch('https://api.opentopodata.org/v1/aster30m?locations='+sample.join('|'),8000);
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    var d=await r.json();
+    return {elevs:d.results.map(function(x){return x.elevation;}),
+      coords:sample.map(function(s){var p=s.split(',');return [parseFloat(p[0]),parseFloat(p[1])];}),
+      source:'OpenTopoData (ASTER)'};
+  }catch(e){
+    try{
+      var r2=await timeoutFetch('https://api.open-elevation.com/api/v1/lookup?locations='+sample.join('|'),8000);
+      if(!r2.ok)throw new Error('HTTP '+r2.status);
+      var d2=await r2.json();
+      return {elevs:d2.results.map(function(x){return x.elevation;}),
+        coords:sample.map(function(s){var p=s.split(',');return [parseFloat(p[0]),parseFloat(p[1])];}),
+        source:'Open-Elevation (SRTM)'};
+    }catch(e2){console.warn('elev:',e2);return null;}
+  }
+}
+
+function drawElevationChart(elevs,coords,totalKm,source){
+  if(!elevs||elevs.length<2){document.getElementById('elevBlock').style.display='none';return;}
+  var dists=[0];
+  for(var i=1;i<coords.length;i++)dists.push(dists[i-1]+haversine(coords[i-1],coords[i]));
+  var scale=totalKm*1000/dists[dists.length-1];
+  for(var i=0;i<dists.length;i++)dists[i]=dists[i]*scale/1000;
+  elevData={elevs:elevs,coords:coords,dists:dists,source:source};
+  var minE=Math.min.apply(null,elevs),maxE=Math.max.apply(null,elevs);
+  document.getElementById('elevMin').textContent=Math.round(minE);
+  document.getElementById('elevMax').textContent=Math.round(maxE);
+  document.getElementById('elevRange').textContent=Math.round(maxE-minE);
+  document.getElementById('elevBlock').style.display='block';
+  var svg=document.getElementById('elevationChart');
+  var W=svg.clientWidth||360,H=150;
+  svg.setAttribute('viewBox','0 0 '+W+' '+H);
+  var padL=35,padR=8,padT=12,padB=22;
+  var chartW=W-padL-padR,chartH=H-padT-padB;
+  var range=maxE-minE||1;
+  var ns='http://www.w3.org/2000/svg';
+  svg.innerHTML='';
+  function add(tag,attrs,text){
+    var el=document.createElementNS(ns,tag);
+    for(var k in attrs)el.setAttribute(k,attrs[k]);
+    if(text)el.textContent=text;
+    svg.appendChild(el);
+  }
+  for(var g=0;g<=4;g++)add('line',{x1:padL,x2:padL+chartW,y1:padT+(g/4)*chartH,y2:padT+(g/4)*chartH,stroke:'#eee'});
+  var pts=[];
+  for(var i=0;i<elevs.length;i++){
+    var x=padL+(i/(elevs.length-1))*chartW;
+    var y=padT+chartH-((elevs[i]-minE)/range)*chartH;
+    pts.push(x+','+y);
+  }
+  add('polygon',{points:pts.join(' ')+' '+padL+','+(padT+chartH)+' '+(padL+chartW)+','+(padT+chartH),fill:'#1d4ed8',opacity:0.18});
+  add('polyline',{points:pts.join(' '),fill:'none',stroke:'#1d4ed8','stroke-width':2});
+  add('text',{x:padL-4,y:padT+4,'text-anchor':'end','font-size':10,fill:'#666'},Math.round(maxE)+'м');
+  add('text',{x:padL-4,y:padT+chartH+4,'text-anchor':'end','font-size':10,fill:'#666'},Math.round(minE)+'м');
+  add('text',{x:padL,y:H-3,'font-size':10,fill:'#666'},'0 км');
+  add('text',{x:padL+chartW,y:H-3,'text-anchor':'end','font-size':10,fill:'#666'},totalKm.toFixed(1)+' км');
+  add('line',{id:'elevCursor',x1:padL,x2:padL,y1:padT,y2:padT+chartH,stroke:'#ff6600','stroke-width':1.5,'stroke-dasharray':'3,2'});
+  add('circle',{id:'elevDot',cx:padL,cy:padT+chartH,r:5,fill:'#ff6600',stroke:'#fff','stroke-width':2});
+  document.getElementById('elevSlider').value=0;
+  updateElevMarker(0);
+}
+function updateElevMarker(idx){
+  if(!elevData)return;
+  var elevs=elevData.elevs;
+  var minE=Math.min.apply(null,elevs),maxE=Math.max.apply(null,elevs);
+  var range=maxE-minE||1;
+  var svg=document.getElementById('elevationChart');
+  var W=svg.clientWidth||360,H=150;
+  var padL=35,padR=8,padT=12,padB=22;
+  var chartW=W-padL-padR,chartH=H-padT-padB;
+  var x=padL+(idx/(elevs.length-1))*chartW;
+  var y=padT+chartH-((elevs[idx]-minE)/range)*chartH;
+  var cur=document.getElementById('elevCursor'),dot=document.getElementById('elevDot');
+  if(cur){cur.setAttribute('x1',x);cur.setAttribute('x2',x);}
+  if(dot){dot.setAttribute('cx',x);dot.setAttribute('cy',y);}
+  var c=elevData.coords[idx];
+  if(!elevMarker)elevMarker=L.circleMarker([c[0],c[1]],{radius:9,color:'#ff6600',fillColor:'#ffaa00',fillOpacity:0.95,weight:3}).addTo(map);
+  else elevMarker.setLatLng([c[0],c[1]]);
+  var gain=0;
+  for(var i=1;i<=idx;i++)if(elevs[i]>elevs[i-1])gain+=elevs[i]-elevs[i-1];
+  document.getElementById('elevInfo').innerHTML=
+    'Высота: <b>'+Math.round(elevs[idx])+' м</b> · На маршруте: <b>'+elevData.dists[idx].toFixed(2)+' км</b> · Набор: <b>'+Math.round(gain)+' м</b>'
+    +'<br><span style="font-size:10px;color:#888">'+elevData.source+'</span>';
+}
+document.getElementById('elevSlider').addEventListener('input',function(){
+  if(!elevData)return;
+  var idx=Math.round((this.value/100)*(elevData.elevs.length-1));
+  updateElevMarker(idx);
+});
+
+document.getElementById('go').addEventListener('click',async function(){
+  var res=document.getElementById('result');
+  res.innerHTML='Строю маршрут...';
+  document.getElementById('elevBlock').style.display='none';
+  if(elevMarker){map.removeLayer(elevMarker);elevMarker=null;}
+  elevData=null;
+  
+  var dist=parseFloat(document.getElementById('dist').value);
+  var pM=parseFloat(document.getElementById('paceMin').value)||0;
+  var pS=parseFloat(document.getElementById('paceSec').value)||0;
+  var pace=pM+pS/60;
+  var type=document.getElementById('rtype').value;
+  var forestPct=parseFloat(document.getElementById('forestPct').value)/100;
+  
+  try{
+    var t=type==='loop'?await buildLoop(dist,forestPct):await buildLinear(dist,forestPct);
+    drawRoute(t.geometry);
+    var km=t.distance/1000;
+    var totalSec=Math.round(km*pace*60);
+    var hh=Math.floor(totalSec/3600),mm=Math.floor((totalSec%3600)/60),ss=totalSec%60;
+    var timeStr=(hh?hh+' ч ':'')+mm+' мин '+ss+' сек';
+    var paceStr=pM+':'+(pS<10?'0':'')+pS;
+    var covPct=Math.round(t.forestCoverage*100);
+    var covColor=covPct>=Math.round(forestPct*100)?'#166534':'#b45309';
+    var target=Math.round(forestPct*100);
+    var loopInfo='';
+    if(type==='loop'){
+      loopInfo='<div class="stat"><b>Разворотов 180°:</b> '+t.uTurns+' · <b>Самопересечения:</b> '+(t.selfIntersects?'есть':'нет')+'</div>';
+    }
+    res.innerHTML='<div class="stat"><b>Дистанция:</b> '+km.toFixed(2)+' км</div>'
+      +'<div class="stat"><b>Темп:</b> '+paceStr+' мин/км · <b>Время:</b> '+timeStr+'</div>'
+      +'<div class="stat"><b>Тип:</b> '+(type==='loop'?'круговой':'линейный')+'</div>'
+      +loopInfo
+      +'<div class="stat"><b>В лесу:</b> <span style="color:'+covColor+';font-weight:bold">'+covPct+'%</span> <span style="color:#888">(цель '+target+'%)</span> · <b>'+t.targetForest+'</b></div>'
+      +'<div class="stat"><b>Маршрут через:</b> <span id="srcBadge">'+t.sources.join(', ')+'</span></div>';
+    var elev=await fetchElevations(t.geometry.coordinates);
+    if(elev)drawElevationChart(elev.elevs,elev.coords,km,elev.source);
+    else{
+      document.getElementById('elevBlock').style.display='block';
+      document.getElementById('elevInfo').innerHTML='<span style="color:#c00">Высоты недоступны.</span>';
+    }
+  }catch(e){
+    console.error(e);
+    res.innerHTML='<div class="stat" style="color:#c00"><b>Ошибка:</b> '+(e.message||String(e))+'</div>';
+  }
+});
+
+// === ПОГОДА ===
+function wIcon(c){
+  if(c===0)return '☀️';if(c===1||c===2)return '⛅';if(c===3)return '☁️';
+  if(c===45||c===48)return '🌫️';if(c>=51&&c<=67)return '🌧️';
+  if(c>=71&&c<=77)return '❄️';if(c>=80&&c<=82)return '🌦️';
+  if(c>=85&&c<=86)return '🌨️';if(c>=95)return '⛈️';return '🌥️';
+}
+function isRain(c){return(c>=51&&c<=67)||(c>=80&&c<=82);}
+function isSnow(c){return(c>=71&&c<=77)||(c>=85&&c<=86);}
+var precipAnim=null;
+function startPrecip(type){
+  if(precipAnim)cancelAnimationFrame(precipAnim);
+  var cv=document.getElementById('precipCanvas'),ctx=cv.getContext('2d');
+  function rs(){cv.width=cv.clientWidth;cv.height=cv.clientHeight;}
+  rs();window.addEventListener('resize',rs);
+  var ps=[],count=type==='rain'?120:80;
+  for(var i=0;i<count;i++)ps.push({x:Math.random()*cv.width,y:Math.random()*cv.height,
+    vx:type==='rain'?(Math.random()-0.5):(Math.random()-0.5)*1.5,
+    vy:type==='rain'?6+Math.random()*4:1+Math.random()*1.5,
+    sz:type==='rain'?1+Math.random()*1.5:2+Math.random()*2});
+  function draw(){
+    ctx.clearRect(0,0,cv.width,cv.height);
+    for(var i=0;i<ps.length;i++){
+      var p=ps[i];
+      if(type==='rain'){ctx.strokeStyle='rgba(160,200,255,0.7)';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(p.x+p.vx,p.y+p.vy);ctx.stroke();}
+      else{ctx.fillStyle='rgba(255,255,255,0.85)';ctx.font=(p.sz*4)+'px sans-serif';ctx.fillText('❄',p.x,p.y);}
+      p.x+=p.vx;p.y+=p.vy;
+      if(p.y>cv.height){p.y=-10;p.x=Math.random()*cv.width;}
+      if(p.x<0||p.x>cv.width)p.x=Math.random()*cv.width;
+    }
+    precipAnim=requestAnimationFrame(draw);
+  }
+  draw();
+}
+function stopPrecip(){if(precipAnim){cancelAnimationFrame(precipAnim);precipAnim=null;}var cv=document.getElementById('precipCanvas');if(cv)cv.getContext('2d').clearRect(0,0,cv.width,cv.height);}
+
+document.getElementById('getWeather').addEventListener('click',async function(){
+  var box=document.getElementById('weatherBox');
+  box.style.display='block';box.innerHTML='Загружаю...';
+  stopPrecip();
+  try{
+    var url='https://api.open-meteo.com/v1/forecast?latitude='+start[0]+'&longitude='+start[1]
+      +'&hourly=temperature_2m,apparent_temperature,precipitation_probability,weather_code,wind_speed_10m'
+      +'&timezone=auto&forecast_days=2';
+    var r=await timeoutFetch(url,8000);
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    var d=await r.json();
+    var now=new Date();
+    var iso=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'
+      +String(now.getDate()).padStart(2,'0')+'T'+String(now.getHours()).padStart(2,'0')+':00';
+    var idx=0;
+    for(var i=0;i<d.hourly.time.length;i++)if(d.hourly.time[i]>=iso){idx=i;break;}
+    var next4=[];
+    for(var i=idx;i<d.hourly.time.length&&next4.length<4;i++)next4.push({
+      t:d.hourly.time[i],temp:d.hourly.temperature_2m[i],pr:d.hourly.precipitation_probability[i],
+      code:d.hourly.weather_code[i],w:d.hourly.wind_speed_10m[i]});
+    var html='<h3>🌤️ Погода на 4 часа</h3>';
+    var temps=[],prs=[],winds=[],codes=[];
+    next4.forEach(function(h){
+      temps.push(h.temp);prs.push(h.pr);winds.push(h.w);codes.push(h.code);
+      html+='<div class="weather-hour"><span><b>'+h.t.slice(11,13)+':00</b></span>'
+        +'<span>'+wIcon(h.code)+' '+h.temp+'°C</span>'
+        +'<span>💧'+h.pr+'%</span><span>💨'+h.w+' км/ч</span></div>';
+    });
+    var maxT=Math.max.apply(null,temps),maxP=Math.max.apply(null,prs),maxW=Math.max.apply(null,winds);
+    var hasRain=codes.some(isRain),hasSnow=codes.some(isSnow);
+    var clothes;
+    if(maxT<0)clothes='Тёплый зимний костюм, шапка, перчатки, термобельё.';
+    else if(maxT<10)clothes='Лёгкая куртка, шапка/бафф, перчатки, длинные штаны.';
+    else if(maxT<18)clothes='Футболка с длинным рукавом или ветровка, тайтсы.';
+    else clothes='Футболка, шорты/тайтсы, кепка.';
+    if(maxP>40)clothes+=' Возьмите ветровку.';
+    if(maxW>25)clothes+=' Ветрено — облегающая одежда.';
+    var surface='Сухой асфальт — хорошее сцепление.';
+    if(maxP>40)surface='Мокрый асфальт/грунт — скользко, нужна обувь с протектором.';
+    if(maxT<0)surface='Возможен лёд или снег — нужна нескользящая обувь.';
+    html+='<div style="margin-top:8px;padding-top:8px;border-top:1px solid #eee"><b>👕 Одежда:</b> '+clothes+'</div>';
+    html+='<div style="margin-top:6px"><b>🏃 Покрытие:</b> '+surface+'</div>';
+    html+='<div style="margin-top:6px;font-size:11px;color:#888">Данные: Open-Meteo</div>';
+    box.innerHTML=html;
+    if(hasRain)startPrecip('rain');else if(hasSnow)startPrecip('snow');
+  }catch(e){box.innerHTML='<span style="color:#c00">Ошибка: '+e.message+'</span>';}
+});
+</script>
+</body>
+</html>
